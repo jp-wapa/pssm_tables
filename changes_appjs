@@ -1,0 +1,22 @@
+(function applyShade() {
+  var color = SHADE.color;
+
+  var style = document.createElement('style');
+
+  style.textContent = `
+    table.dataTable tbody tr:nth-child(even) > * {
+      background-color: rgba(${color}, ${SHADE.stripe}) !important;
+    }
+
+    table.dataTable tbody tr:hover > * {
+      background-color: rgba(${color}, ${SHADE.hover}) !important;
+    }
+
+    table.dataTable tbody td.dt-ordering-asc,
+    table.dataTable tbody td.dt-ordering-desc {
+      background-color: rgba(${color}, ${SHADE.ordering}) !important;
+    }
+  `;
+
+  document.head.appendChild(style);
+})();
