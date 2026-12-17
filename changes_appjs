@@ -31,8 +31,14 @@ var TEXT_COLUMNS = ['ID', 'Name'];
 // table is left alone. The pattern is tested against the name in ?t=<name>.
 //   groupBy : column HEADER names, outermost group first (case-insensitive;
 //             a missing column is skipped).
-//   sort    : sort INSIDE the groups. Groups themselves always stay in
-//             groupBy order, so they never split apart when a header is clicked.
+//   groupOrder : how the GROUPS are ordered. Each group gets a size taken from
+//             its rows (column + how to combine them), groups are sorted by that
+//             size, and groups with the same size fall back to groupBy (ID) A -> Z.
+//             use: 'max' = the largest value in the group, 'sum' = the total,
+//             'first' = the first row's value (use if every row in a group
+//             repeats the same size).
+//   sort    : sort INSIDE the groups. Groups never split apart when a header
+//             is clicked.
 //   hideGroupedColumns : true = hide the ID column (the group headings
 //             already show them); false = keep them as normal columns.
 //   collapsible : true = clicking a group heading collapses / expands that
@@ -41,6 +47,7 @@ var TEXT_COLUMNS = ['ID', 'Name'];
 var GROUPED_TABLES = {
   namePattern: /_roads$/i,
   groupBy: ['ID'],
+  groupOrder: { column: 'Size', direction: 'desc', use: 'max' },
   sort: [
     { column: 'Size', direction: 'desc' },   // largest first
     { column: 'Name', direction: 'asc'  }    // then alphabetical
@@ -137,7 +144,32 @@ $(function () {
       if (groupCols.length) {
         // Grouped table: groups are fixed in front of any other sorting so
         // they stay together; the sort rules apply within each group.
-        options.orderFixed = { pre: groupCols.map(function (i) { return [i, 'asc']; }) };
+        var fixed = [];
+        var go = GROUPED_TABLES.groupOrder;
+        var sizeCol = go ? indexesOf(payload.columns, [go.column])[0] : undefined;
+
+        if (sizeCol !== undefined) {
+          // Give every row its group's size in a hidden extra column, then order
+          // the groups by it (rows of one group all carry the same number).
+          var perGroup = {};
+          payload.data.forEach(function (row) {
+            var key = String(row[groupCols[0]] == null ? '' : row[groupCols[0]]);
+            var v = parseFloat(row[sizeCol]);
+            if (isNaN(v)) { return; }
+            if (!(key in perGroup)) { perGroup[key] = { max: v, sum: v, first: v }; }
+            else { perGroup[key].max = Math.max(perGroup[key].max, v); perGroup[key].sum += v; }
+          });
+          var missing = go.direction === 'desc' ? -1e15 : 1e15;   // groups with no size go last
+          options.data = payload.data.map(function (row) {
+            var key = String(row[groupCols[0]] == null ? '' : row[groupCols[0]]);
+            var g = perGroup[key];
+            return row.concat([g ? g[go.use || 'max'] : missing]);
+          });
+          options.columns.push({ title: 'Group size', visible: false, searchable: false, type: 'num' });
+          fixed.push([payload.columns.length, go.direction]);
+        }
+        groupCols.forEach(function (i) { fixed.push([i, 'asc']); });
+        options.orderFixed = { pre: fixed };
         options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
         options.rowGroup = { dataSrc: groupCols };
 
