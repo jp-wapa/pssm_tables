@@ -23,7 +23,7 @@ var DEFAULT_SORT = [
 // or "K10" as numbers (it ignores letters like R, F and K), which scrambles the
 // A -> Z order. Columns listed here (header names, case-insensitive) always
 // sort alphabetically as text.
-var TEXT_COLUMNS = ['ID', 'Name'];
+var TEXT_COLUMNS = ['ID', 'Road Name'];
 
 // --- Grouped tables (only tables whose file name matches) --------------------
 // Tables whose name matches `namePattern` (e.g. north_roads, south_roads) show
@@ -50,7 +50,7 @@ var GROUPED_TABLES = {
   groupOrder: { column: 'Size', direction: 'desc', use: 'max' },
   sort: [
     { column: 'Size', direction: 'desc' },   // largest first
-    { column: 'Name', direction: 'asc'  }    // then alphabetical
+    { column: 'Road Name', direction: 'asc' }  // then alphabetical
   ],
   hideGroupedColumns: false,
   collapsible: true,
@@ -170,6 +170,13 @@ $(function () {
         }
         groupCols.forEach(function (i) { fixed.push([i, 'asc']); });
         options.orderFixed = { pre: fixed };
+
+        // Rows that tie on everything keep the order of the data file
+        // (hidden row-number column, applied last whatever the visitor clicks).
+        var rowNoCol = options.columns.length;
+        options.data = options.data.map(function (row, i) { return row.concat([i]); });
+        options.columns.push({ title: 'Row', visible: false, searchable: false, type: 'num' });
+        options.orderFixed.post = [[rowNoCol, 'asc']];
         options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
         options.rowGroup = { dataSrc: groupCols };
 
