@@ -18,18 +18,41 @@ var DEFAULT_SORT = [
   { column: 'Size', direction: 'desc' }    // largest first
 ];
 
+// --- Columns that must always sort as text ----------------------------------
+// DataTables guesses each column's type, and it can misread IDs such as "R-02"
+// or "K10" as numbers (it ignores letters like R, F and K), which scrambles the
+// A -> Z order. Columns listed here (header names, case-insensitive) always
+// sort alphabetically as text.
+var TEXT_COLUMNS = ['ID', 'UK'];
+
+// --- Grouped tables (only tables whose file name matches) --------------------
+// Tables whose name matches `namePattern` (e.g. north_roads, south_roads) show
+// grouped rows: one heading per ID, and under it one heading per UK. Every other
+// table is left alone. The pattern is tested against the name in ?t=<name>.
+//   groupBy : column HEADER names, outermost group first (case-insensitive;
+//             a missing column is skipped).
+//   sort    : sort INSIDE the groups. Groups themselves always stay in
+//             groupBy order, so they never split apart when a header is clicked.
+//   hideGroupedColumns : true = hide the ID/UK columns (the group headings
+//             already show them); false = keep them as normal columns.
+var GROUPED_TABLES = {
+  namePattern: /_roads$/i,
+  groupBy: ['ID', 'UK'],
+  sort: [{ column: 'Size', direction: 'desc' }],
+  hideGroupedColumns: false
+};
+
 // --- Row shading (striping and hover highlight) ----------------------------
-// shadeColor: the colour used to tint rows, as a hex code.
-//   '#000000' = the default gray look. When you have the company hex code,
-//   replace it here (e.g. '#1F4E79') and nothing else needs to change.
-// The three strengths control how strong the tint is (0 = none, 1 = solid).
-// A company colour usually needs higher values than gray to be visible; if the
-// new shade looks too faint, raise these a little (e.g. 0.06 / 0.10 / 0.05).
+// rgb: the shade colour as red, green, blue (each 0-255), written exactly like
+//   this: '0, 68, 124'.  '0, 0, 0' = the original gray look.
+// The three strengths control how strong the tint is, from 0 (none) to 1
+// (solid colour). Small numbers = subtle. If the colour looks too faint or too
+// strong, adjust these; the rgb value itself does not need to change.
 var SHADE = {
-  color:    '#000000',
-  stripe:   0.023,   // every other row
-  hover:    0.035,   // row under the mouse
-  ordering: 0.019    // the column the table is currently sorted by
+  rgb:      '0, 68, 124',
+  stripe:   0.07,    // every other row
+  hover:    0.14,    // row under the mouse
+  ordering: 0.05     // the column the table is currently sorted by
 };
 
 /* ======================== end of settings =============================== */
@@ -37,29 +60,29 @@ var SHADE = {
 
 // Apply the shade settings by setting the CSS variables DataTables reads.
 (function applyShade() {
-  var m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(SHADE.color).trim());
-  if (!m) { return; }                       // invalid hex: keep the default look
-  var h = m[1];
-  if (h.length === 3) { h = h.replace(/./g, '$&$&'); }
-  var rgb = [0, 2, 4].map(function (i) { return parseInt(h.substr(i, 2), 16); }).join(', ');
-
   var root = document.documentElement.style;
-  root.setProperty('--dt-row_background-stripe', rgb);
-  root.setProperty('--dt-row_background-hover', rgb);
-  root.setProperty('--dt-column-ordering_background', rgb);
+  root.setProperty('--dt-row_background-stripe', SHADE.rgb);
+  root.setProperty('--dt-row_background-hover', SHADE.rgb);
+  root.setProperty('--dt-column-ordering_background', SHADE.rgb);
   root.setProperty('--dt-row_alpha-stripe', SHADE.stripe);
   root.setProperty('--dt-row_alpha-hover', SHADE.hover);
   root.setProperty('--dt-column-ordering_alpha', SHADE.ordering);
 })();
 
 
-// Turn DEFAULT_SORT into DataTables' [[columnIndex, direction], ...] for one table.
-function buildOrder(columnNames) {
+// Column positions for a list of header names; names the table lacks are skipped.
+function indexesOf(columnNames, names) {
   var lower = columnNames.map(function (c) { return String(c).trim().toLowerCase(); });
+  return names.map(function (n) { return lower.indexOf(n.toLowerCase()); })
+              .filter(function (i) { return i !== -1; });
+}
+
+// Turn a sort rule list into DataTables' [[columnIndex, direction], ...].
+function buildOrder(columnNames, rules) {
   var order = [];
-  DEFAULT_SORT.forEach(function (rule) {
-    var idx = lower.indexOf(rule.column.toLowerCase());
-    if (idx !== -1) { order.push([idx, rule.direction]); }
+  rules.forEach(function (rule) {
+    var idx = indexesOf(columnNames, [rule.column])[0];
+    if (idx !== undefined) { order.push([idx, rule.direction]); }
   });
   return order;
 }
@@ -85,7 +108,11 @@ $(function () {
 
       var options = {
         columns: payload.columns.map(function (c) {
-          return { title: c, defaultContent: '' };   // defaultContent: show blanks for nulls
+          var col = { title: c, defaultContent: '' };   // defaultContent: show blanks for nulls
+          if (TEXT_COLUMNS.some(function (t) { return t.toLowerCase() === String(c).trim().toLowerCase(); })) {
+            col.type = 'string';                        // always sort as text, never as a number
+          }
+          return col;
         }),
         data: payload.data,
         pageLength: 25,
@@ -94,10 +121,24 @@ $(function () {
         autoWidth: false
       };
 
-      // Use the default sort when the table has at least one of the sort columns;
-      // otherwise leave DataTables' own default in place.
-      var order = buildOrder(payload.columns);
-      if (order.length) { options.order = order; }
+      var groupCols = GROUPED_TABLES.namePattern.test(name)
+        ? indexesOf(payload.columns, GROUPED_TABLES.groupBy) : [];
+
+      if (groupCols.length) {
+        // Grouped table: groups are fixed in front of any other sorting so
+        // they stay together; the sort rules apply within each group.
+        options.orderFixed = { pre: groupCols.map(function (i) { return [i, 'asc']; }) };
+        options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
+        options.rowGroup = { dataSrc: groupCols };
+        if (GROUPED_TABLES.hideGroupedColumns) {
+          groupCols.forEach(function (i) { options.columns[i].visible = false; });
+        }
+      } else {
+        // Normal table: use the default sort when it has at least one of the
+        // sort columns; otherwise leave DataTables' own default in place.
+        var order = buildOrder(payload.columns, DEFAULT_SORT);
+        if (order.length) { options.order = order; }
+      }
 
       $('#data-table').DataTable(options);
     })
