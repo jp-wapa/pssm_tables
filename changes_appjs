@@ -26,26 +26,28 @@ var DEFAULT_SORT = [
 var TEXT_COLUMNS = ['ID', 'Road Name'];
 
 // --- Grouped tables (only tables whose file name matches) --------------------
-// Tables whose name matches `namePattern` (e.g. north_roads, south_roads) show
-// grouped rows: one heading per ID. Every other
-// table is left alone. The pattern is tested against the name in ?t=<name>.
-//   groupBy : column HEADER names, outermost group first (case-insensitive;
-//             a missing column is skipped).
+// Tables whose name matches `namePattern` (e.g. north_roads, south_roads) keep
+// rows with the same ID together. The FIRST row of each group is its MAIN row:
+// it is shown in bold on a gray band with all of its data, and the other rows
+// of the group sit beneath it. Clicking the main row collapses / expands the
+// rest of the group. Every other table is left alone. The pattern is tested
+// against the name in ?t=<name>.
+//   groupBy : column HEADER names; rows sharing these values form a group
+//             (case-insensitive; a missing column is skipped).
 //   groupOrder : how the GROUPS are ordered. Each group gets a size taken from
 //             its rows (column + how to combine them), groups are sorted by that
 //             size, and groups with the same size fall back to groupBy (ID) A -> Z.
 //             use: 'max' = the largest value in the group, 'sum' = the total,
 //             'first' = the first row's value (use if every row in a group
 //             repeats the same size).
-//   sort    : sort INSIDE the groups. Groups never split apart when a header
-//             is clicked.
-//   hideGroupedColumns : true = hide the ID column (the group headings
-//             already show them); false = keep them as normal columns.
-//   minGroupSize : groups with fewer rows than this get NO heading and no
-//             collapse/expand; they show as a single plain row. 2 = a group of
-//             one row is just a row. Use 1 to give every group a heading.
-//   collapsible : true = clicking a group heading collapses / expands that
-//             group (the heading also shows how many rows it holds).
+//   sort    : picks the MAIN row (the first row in this order; ties keep the
+//             order of the data file) and sets the starting order of the rest
+//             of the group. If a visitor clicks a column header, the other rows
+//             re-sort but the main row always stays on top of its group.
+//   hideGroupedColumns : true = hide the ID column; false = keep it as normal.
+//   minGroupSize : groups with fewer rows than this are not collapsible (they
+//             show as one bold row, no arrow). Groups of 1 row never collapse.
+//   collapsible : true = clicking the main row collapses / expands its group.
 //   startCollapsed : true = every group starts collapsed; false = starts open.
 var GROUPED_TABLES = {
   namePattern: /_roads$/i,
@@ -146,111 +148,127 @@ $(function () {
       var afterDraw = null;     // set below for grouped tables
 
       if (groupCols.length) {
-        // Grouped table: groups are fixed in front of any other sorting so
-        // they stay together; the sort rules apply within each group.
-        var fixed = [];
+        var groupCol = groupCols[0];     // collapse / main row work on the outermost group
         var go = GROUPED_TABLES.groupOrder;
         var sizeCol = go ? indexesOf(payload.columns, [go.column])[0] : undefined;
+        var keyOf = function (row) { return String(row[groupCol] == null ? '' : row[groupCol]); };
 
-        if (sizeCol !== undefined) {
-          // Give every row its group's size in a hidden extra column, then order
-          // the groups by it (rows of one group all carry the same number).
-          var perGroup = {};
-          payload.data.forEach(function (row) {
-            var key = String(row[groupCols[0]] == null ? '' : row[groupCols[0]]);
-            var v = parseFloat(row[sizeCol]);
-            if (isNaN(v)) { return; }
-            if (!(key in perGroup)) { perGroup[key] = { max: v, sum: v, first: v }; }
-            else { perGroup[key].max = Math.max(perGroup[key].max, v); perGroup[key].sum += v; }
-          });
-          var missing = go.direction === 'desc' ? -1e15 : 1e15;   // groups with no size go last
-          options.data = payload.data.map(function (row) {
-            var key = String(row[groupCols[0]] == null ? '' : row[groupCols[0]]);
-            var g = perGroup[key];
-            return row.concat([g ? g[go.use || 'max'] : missing]);
-          });
-          options.columns.push({ title: 'Group size', visible: false, searchable: false, type: 'num' });
-          fixed.push([payload.columns.length, go.direction]);
-        }
-        groupCols.forEach(function (i) { fixed.push([i, 'asc']); });
-        options.orderFixed = { pre: fixed };
-
-        // Rows that tie on everything keep the order of the data file
-        // (hidden row-number column, applied last whatever the visitor clicks).
-        var rowNoCol = options.columns.length;
-        options.data = options.data.map(function (row, i) { return row.concat([i]); });
-        options.columns.push({ title: 'Row', visible: false, searchable: false, type: 'num' });
-        options.orderFixed.post = [[rowNoCol, 'asc']];
-        options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
-        options.rowGroup = { dataSrc: groupCols };
-
-        // Rows per group across ALL pages (used for the heading count and the
-        // "single-row group" rule).
-        var groupCol = groupCols[0];
+        // Rows per group (whole file, so counts are right across pages)
         var totals = {};
         payload.data.forEach(function (row) {
-          var key = String(row[groupCol] == null ? '' : row[groupCol]);
-          totals[key] = (totals[key] || 0) + 1;
+          var k = keyOf(row);
+          totals[k] = (totals[k] || 0) + 1;
         });
-        var isSingle = function (key) { return (totals[key] || 0) < GROUPED_TABLES.minGroupSize; };
 
-        var collapsedState = {};            // group -> true/false once clicked
-        var isCollapsed = function (group) {
-          return group in collapsedState ? collapsedState[group] : GROUPED_TABLES.startCollapsed;
-        };
-
-        options.rowGroup.emptyDataGroup = null;   // returning null = "draw no heading"
-
-        // Group heading (outermost level only; text only, so safe for any value)
-        options.rowGroup.startRender = function (rows, group, level) {
-          if (level !== 0) { return group; }
-          var key = String(group == null ? '' : group);
-          if (isSingle(key)) { return null; }                // single-row group: plain row
-          if (!GROUPED_TABLES.collapsible) { return key; }
-          var arrow = isCollapsed(key) ? '\u25B8' : '\u25BE';  // right / down triangle
-          return $('<span>').attr('data-group', key)
-            .text(arrow + ' ' + key + '  (' + (totals[key] || 0) + ')')[0].outerHTML;
-        };
-
-        // After every draw (sorting, paging, searching):
-        //  - single-row groups are styled like a group heading, so they read as
-        //    their own entry instead of looking like part of the group above
-        //  - rows of collapsed groups are hidden
-        // (Runs on the 'draw' event, which fires after the group headings are added.)
-        afterDraw = function () {
-          var api = $('#data-table').DataTable();
-          $('#data-table tbody tr').each(function () {
-            var $tr = $(this);
-            if ($tr.hasClass('dtrg-group')) {
-              if (GROUPED_TABLES.collapsible) {
-                $tr.css('cursor', 'pointer').attr('title', 'Click to collapse / expand');
-              }
-              return;
-            }
-            var data = api.row(this).data();
-            if (!data) { return; }
-            var key = String(data[groupCol] == null ? '' : data[groupCol]);
-            if (isSingle(key)) {
-              $tr.show().children().css({
-                'background-color': 'var(--dtrg-group-level-0_background)',
-                'font-weight': 'bold'
-              });
-            } else if (GROUPED_TABLES.collapsible) {
-              $tr.toggle(!isCollapsed(key));
-            }
-          });
-        };
-
-        if (GROUPED_TABLES.collapsible) {
-          // Click a heading to toggle its group
-          $('#data-table').on('click', 'tbody tr.dtrg-group', function () {
-            var $label = $(this).find('[data-group]');
-            if (!$label.length) { return; }
-            var key = $label.attr('data-group');
-            collapsedState[key] = !isCollapsed(key);
-            $('#data-table').DataTable().draw(false);   // false = stay on the same page
+        // The size used to order the groups (see groupOrder above)
+        var perGroup = {};
+        if (sizeCol !== undefined) {
+          payload.data.forEach(function (row) {
+            var k = keyOf(row);
+            var v = parseFloat(row[sizeCol]);
+            if (isNaN(v)) { return; }
+            if (!(k in perGroup)) { perGroup[k] = { max: v, sum: v, first: v }; }
+            else { perGroup[k].max = Math.max(perGroup[k].max, v); perGroup[k].sum += v; }
           });
         }
+        var missing = go && go.direction === 'desc' ? -1e15 : 1e15;   // groups with no size go last
+
+        // MAIN row of each group = first row under the `sort` rules (ties: file order)
+        var rules = GROUPED_TABLES.sort.map(function (r) {
+          return { idx: indexesOf(payload.columns, [r.column])[0], dir: r.direction === 'desc' ? -1 : 1 };
+        }).filter(function (r) { return r.idx !== undefined; });
+        var compare = function (a, b) {
+          for (var i = 0; i < rules.length; i++) {
+            var x = a[rules[i].idx], y = b[rules[i].idx];
+            var xe = (x == null || x === ''), ye = (y == null || y === '');
+            if (xe || ye) { if (xe && ye) { continue; } return xe ? 1 : -1; }   // blanks last
+            var c = (typeof x === 'number' && typeof y === 'number')
+              ? x - y
+              : String(x).toLowerCase().localeCompare(String(y).toLowerCase());
+            if (c) { return c * rules[i].dir; }
+          }
+          return 0;
+        };
+        var mainRow = {};                 // group -> index of its main row in the data file
+        payload.data.forEach(function (row, i) {
+          var k = keyOf(row);
+          if (!(k in mainRow) || compare(row, payload.data[mainRow[k]]) < 0) { mainRow[k] = i; }
+        });
+
+        // Hidden helper columns added to every row: group size, main-row flag, file position
+        var base = payload.columns.length;
+        var sizeIdx = sizeCol !== undefined ? base : -1;
+        var mainCol = base + (sizeCol !== undefined ? 1 : 0);
+        var rowNoCol = mainCol + 1;
+        options.data = payload.data.map(function (row, i) {
+          var k = keyOf(row), extra = [];
+          if (sizeCol !== undefined) { extra.push(perGroup[k] ? perGroup[k][go.use || 'max'] : missing); }
+          extra.push(mainRow[k] === i ? 0 : 1);   // 0 = main row, sorts first in its group
+          extra.push(i);                          // file position: final tie-break
+          return row.concat(extra);
+        });
+        if (sizeCol !== undefined) {
+          options.columns.push({ title: 'Group size', visible: false, searchable: false, type: 'num' });
+        }
+        options.columns.push({ title: 'Main', visible: false, searchable: false, type: 'num' });
+        options.columns.push({ title: 'Row', visible: false, searchable: false, type: 'num' });
+
+        // Fixed order that no header click can break: groups by size, then ID,
+        // then the main row first inside its group; file position breaks final ties.
+        var fixed = [];
+        if (sizeCol !== undefined) { fixed.push([sizeIdx, go.direction]); }
+        groupCols.forEach(function (i) { fixed.push([i, 'asc']); });
+        fixed.push([mainCol, 'asc']);
+        options.orderFixed = { pre: fixed, post: [[rowNoCol, 'asc']] };
+        options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
+
+        var collapsedState = {};          // group -> true/false once clicked
+        var isCollapsed = function (k) {
+          return k in collapsedState ? collapsedState[k] : GROUPED_TABLES.startCollapsed;
+        };
+        var canCollapse = function (k) {
+          return GROUPED_TABLES.collapsible && totals[k] > 1 && totals[k] >= GROUPED_TABLES.minGroupSize;
+        };
+
+        // After every draw (sorting, paging, searching): style the main rows,
+        // add the arrow, and hide the other rows of collapsed groups.
+        afterDraw = function () {
+          var api = $('#data-table').DataTable();
+          var items = [], mainShown = {};
+          $('#data-table tbody tr').each(function () {
+            var data = api.row(this).data();
+            if (!data) { return; }
+            var k = keyOf(data), isMain = data[mainCol] === 0;
+            items.push({ tr: this, key: k, isMain: isMain });
+            if (isMain) { mainShown[k] = true; }
+          });
+          items.forEach(function (it) {
+            var $tr = $(it.tr);
+            if (it.isMain) {
+              var $cells = $tr.show().children();
+              $cells.css({ 'background-color': 'var(--dtrg-group-level-0_background)', 'font-weight': 'bold' });
+              $cells.first().find('.grp-arrow').remove();
+              if (canCollapse(it.key)) {
+                $cells.first().prepend($('<span class="grp-arrow">')
+                  .text((isCollapsed(it.key) ? '\u25B8' : '\u25BE') + ' '));
+                $tr.addClass('grp-collapsible').css('cursor', 'pointer')
+                   .attr('title', 'Click to collapse / expand');
+              }
+            } else {
+              // Hide only when this group's main row is on screen to reopen it
+              $tr.toggle(!(canCollapse(it.key) && mainShown[it.key] && isCollapsed(it.key)));
+            }
+          });
+        };
+
+        // Click a main row to toggle its group
+        $('#data-table').on('click', 'tbody tr.grp-collapsible', function () {
+          var data = $('#data-table').DataTable().row(this).data();
+          if (!data) { return; }
+          var k = keyOf(data);
+          collapsedState[k] = !isCollapsed(k);
+          $('#data-table').DataTable().draw(false);   // false = stay on the same page
+        });
 
         if (GROUPED_TABLES.hideGroupedColumns) {
           groupCols.forEach(function (i) { options.columns[i].visible = false; });
