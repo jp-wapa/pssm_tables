@@ -41,6 +41,9 @@ var TEXT_COLUMNS = ['ID', 'Road Name'];
 //             is clicked.
 //   hideGroupedColumns : true = hide the ID column (the group headings
 //             already show them); false = keep them as normal columns.
+//   minGroupSize : groups with fewer rows than this get NO heading and no
+//             collapse/expand; they show as a single plain row. 2 = a group of
+//             one row is just a row. Use 1 to give every group a heading.
 //   collapsible : true = clicking a group heading collapses / expands that
 //             group (the heading also shows how many rows it holds).
 //   startCollapsed : true = every group starts collapsed; false = starts open.
@@ -53,6 +56,7 @@ var GROUPED_TABLES = {
     { column: 'Road Name', direction: 'asc' }  // then alphabetical
   ],
   hideGroupedColumns: false,
+  minGroupSize: 2,
   collapsible: true,
   startCollapsed: false
 };
@@ -139,7 +143,7 @@ $(function () {
       var groupCols = GROUPED_TABLES.namePattern.test(name)
         ? indexesOf(payload.columns, GROUPED_TABLES.groupBy) : [];
 
-      var afterDraw = null;     // set below for collapsible grouped tables
+      var afterDraw = null;     // set below for grouped tables
 
       if (groupCols.length) {
         // Grouped table: groups are fixed in front of any other sorting so
@@ -180,45 +184,64 @@ $(function () {
         options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
         options.rowGroup = { dataSrc: groupCols };
 
-        if (GROUPED_TABLES.collapsible) {
-          // Collapse / expand applies to the outermost group (first in groupBy).
-          var groupCol = groupCols[0];
-          var totals = {};                    // rows per group, across ALL pages
-          payload.data.forEach(function (row) {
-            var key = String(row[groupCol] == null ? '' : row[groupCol]);
-            totals[key] = (totals[key] || 0) + 1;
-          });
-          var collapsedState = {};            // group -> true/false once clicked
+        // Rows per group across ALL pages (used for the heading count and the
+        // "single-row group" rule).
+        var groupCol = groupCols[0];
+        var totals = {};
+        payload.data.forEach(function (row) {
+          var key = String(row[groupCol] == null ? '' : row[groupCol]);
+          totals[key] = (totals[key] || 0) + 1;
+        });
+        var isSingle = function (key) { return (totals[key] || 0) < GROUPED_TABLES.minGroupSize; };
 
-          var isCollapsed = function (group) {
-            return group in collapsedState ? collapsedState[group] : GROUPED_TABLES.startCollapsed;
-          };
+        var collapsedState = {};            // group -> true/false once clicked
+        var isCollapsed = function (group) {
+          return group in collapsedState ? collapsedState[group] : GROUPED_TABLES.startCollapsed;
+        };
 
-          // Group heading: arrow, group name, row count (text only, so safe for any value)
-          options.rowGroup.startRender = function (rows, group, level) {
-            if (level !== 0) { return group; }
-            var key = String(group == null ? '' : group);
-            var arrow = isCollapsed(key) ? '\u25B8' : '\u25BE';          // right / down triangle
-            return $('<span>').attr('data-group', key)
-              .text(arrow + ' ' + key + '  (' + (totals[key] || 0) + ')')[0].outerHTML;
-          };
+        options.rowGroup.emptyDataGroup = null;   // returning null = "draw no heading"
 
-          // After every draw (sorting, paging, searching) hide rows of collapsed groups.
-          // (Runs on the 'draw' event, which fires after the group headings are added.)
-          afterDraw = function () {
-            var hide = false;
-            $('#data-table tbody tr').each(function () {
-              var $tr = $(this);
-              var $label = $tr.hasClass('dtrg-group') ? $tr.find('[data-group]') : [];
-              if ($label.length) {
-                hide = isCollapsed($label.attr('data-group'));
+        // Group heading (outermost level only; text only, so safe for any value)
+        options.rowGroup.startRender = function (rows, group, level) {
+          if (level !== 0) { return group; }
+          var key = String(group == null ? '' : group);
+          if (isSingle(key)) { return null; }                // single-row group: plain row
+          if (!GROUPED_TABLES.collapsible) { return key; }
+          var arrow = isCollapsed(key) ? '\u25B8' : '\u25BE';  // right / down triangle
+          return $('<span>').attr('data-group', key)
+            .text(arrow + ' ' + key + '  (' + (totals[key] || 0) + ')')[0].outerHTML;
+        };
+
+        // After every draw (sorting, paging, searching):
+        //  - single-row groups are styled like a group heading, so they read as
+        //    their own entry instead of looking like part of the group above
+        //  - rows of collapsed groups are hidden
+        // (Runs on the 'draw' event, which fires after the group headings are added.)
+        afterDraw = function () {
+          var api = $('#data-table').DataTable();
+          $('#data-table tbody tr').each(function () {
+            var $tr = $(this);
+            if ($tr.hasClass('dtrg-group')) {
+              if (GROUPED_TABLES.collapsible) {
                 $tr.css('cursor', 'pointer').attr('title', 'Click to collapse / expand');
-              } else if (!$tr.hasClass('dtrg-group')) {
-                $tr.toggle(!hide);
               }
-            });
-          };
+              return;
+            }
+            var data = api.row(this).data();
+            if (!data) { return; }
+            var key = String(data[groupCol] == null ? '' : data[groupCol]);
+            if (isSingle(key)) {
+              $tr.show().children().css({
+                'background-color': 'var(--dtrg-group-level-0_background)',
+                'font-weight': 'bold'
+              });
+            } else if (GROUPED_TABLES.collapsible) {
+              $tr.toggle(!isCollapsed(key));
+            }
+          });
+        };
 
+        if (GROUPED_TABLES.collapsible) {
           // Click a heading to toggle its group
           $('#data-table').on('click', 'tbody tr.dtrg-group', function () {
             var $label = $(this).find('[data-group]');
