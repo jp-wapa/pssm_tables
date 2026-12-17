@@ -18,6 +18,38 @@ var DEFAULT_SORT = [
   { column: 'Size', direction: 'desc' }    // largest first
 ];
 
+// --- Columns that must always sort as text ----------------------------------
+// DataTables guesses each column's type, and it can misread IDs such as "R-02"
+// or "K10" as numbers (it ignores letters like R, F and K), which scrambles the
+// A -> Z order. Columns listed here (header names, case-insensitive) always
+// sort alphabetically as text.
+var TEXT_COLUMNS = ['ID', 'Name'];
+
+// --- Grouped tables (only tables whose file name matches) --------------------
+// Tables whose name matches `namePattern` (e.g. north_roads, south_roads) show
+// grouped rows: one heading per ID. Every other
+// table is left alone. The pattern is tested against the name in ?t=<name>.
+//   groupBy : column HEADER names, outermost group first (case-insensitive;
+//             a missing column is skipped).
+//   sort    : sort INSIDE the groups. Groups themselves always stay in
+//             groupBy order, so they never split apart when a header is clicked.
+//   hideGroupedColumns : true = hide the ID column (the group headings
+//             already show them); false = keep them as normal columns.
+//   collapsible : true = clicking a group heading collapses / expands that
+//             group (the heading also shows how many rows it holds).
+//   startCollapsed : true = every group starts collapsed; false = starts open.
+var GROUPED_TABLES = {
+  namePattern: /_roads$/i,
+  groupBy: ['ID'],
+  sort: [
+    { column: 'Size', direction: 'desc' },   // largest first
+    { column: 'Name', direction: 'asc'  }    // then alphabetical
+  ],
+  hideGroupedColumns: false,
+  collapsible: true,
+  startCollapsed: false
+};
+
 // --- Row shading (striping and hover highlight) ----------------------------
 // rgb: the shade colour as red, green, blue (each 0-255), written exactly like
 //   this: '0, 68, 124'.  '0, 0, 0' = the original gray look.
@@ -46,13 +78,19 @@ var SHADE = {
 })();
 
 
-// Turn DEFAULT_SORT into DataTables' [[columnIndex, direction], ...] for one table.
-function buildOrder(columnNames) {
+// Column positions for a list of header names; names the table lacks are skipped.
+function indexesOf(columnNames, names) {
   var lower = columnNames.map(function (c) { return String(c).trim().toLowerCase(); });
+  return names.map(function (n) { return lower.indexOf(n.toLowerCase()); })
+              .filter(function (i) { return i !== -1; });
+}
+
+// Turn a sort rule list into DataTables' [[columnIndex, direction], ...].
+function buildOrder(columnNames, rules) {
   var order = [];
-  DEFAULT_SORT.forEach(function (rule) {
-    var idx = lower.indexOf(rule.column.toLowerCase());
-    if (idx !== -1) { order.push([idx, rule.direction]); }
+  rules.forEach(function (rule) {
+    var idx = indexesOf(columnNames, [rule.column])[0];
+    if (idx !== undefined) { order.push([idx, rule.direction]); }
   });
   return order;
 }
@@ -78,7 +116,11 @@ $(function () {
 
       var options = {
         columns: payload.columns.map(function (c) {
-          return { title: c, defaultContent: '' };   // defaultContent: show blanks for nulls
+          var col = { title: c, defaultContent: '' };   // defaultContent: show blanks for nulls
+          if (TEXT_COLUMNS.some(function (t) { return t.toLowerCase() === String(c).trim().toLowerCase(); })) {
+            col.type = 'string';                        // always sort as text, never as a number
+          }
+          return col;
         }),
         data: payload.data,
         pageLength: 25,
@@ -87,12 +129,82 @@ $(function () {
         autoWidth: false
       };
 
-      // Use the default sort when the table has at least one of the sort columns;
-      // otherwise leave DataTables' own default in place.
-      var order = buildOrder(payload.columns);
-      if (order.length) { options.order = order; }
+      var groupCols = GROUPED_TABLES.namePattern.test(name)
+        ? indexesOf(payload.columns, GROUPED_TABLES.groupBy) : [];
 
-      $('#data-table').DataTable(options);
+      var afterDraw = null;     // set below for collapsible grouped tables
+
+      if (groupCols.length) {
+        // Grouped table: groups are fixed in front of any other sorting so
+        // they stay together; the sort rules apply within each group.
+        options.orderFixed = { pre: groupCols.map(function (i) { return [i, 'asc']; }) };
+        options.order = buildOrder(payload.columns, GROUPED_TABLES.sort);
+        options.rowGroup = { dataSrc: groupCols };
+
+        if (GROUPED_TABLES.collapsible) {
+          // Collapse / expand applies to the outermost group (first in groupBy).
+          var groupCol = groupCols[0];
+          var totals = {};                    // rows per group, across ALL pages
+          payload.data.forEach(function (row) {
+            var key = String(row[groupCol] == null ? '' : row[groupCol]);
+            totals[key] = (totals[key] || 0) + 1;
+          });
+          var collapsedState = {};            // group -> true/false once clicked
+
+          var isCollapsed = function (group) {
+            return group in collapsedState ? collapsedState[group] : GROUPED_TABLES.startCollapsed;
+          };
+
+          // Group heading: arrow, group name, row count (text only, so safe for any value)
+          options.rowGroup.startRender = function (rows, group, level) {
+            if (level !== 0) { return group; }
+            var key = String(group == null ? '' : group);
+            var arrow = isCollapsed(key) ? '\u25B8' : '\u25BE';          // right / down triangle
+            return $('<span>').attr('data-group', key)
+              .text(arrow + ' ' + key + '  (' + (totals[key] || 0) + ')')[0].outerHTML;
+          };
+
+          // After every draw (sorting, paging, searching) hide rows of collapsed groups.
+          // (Runs on the 'draw' event, which fires after the group headings are added.)
+          afterDraw = function () {
+            var hide = false;
+            $('#data-table tbody tr').each(function () {
+              var $tr = $(this);
+              var $label = $tr.hasClass('dtrg-group') ? $tr.find('[data-group]') : [];
+              if ($label.length) {
+                hide = isCollapsed($label.attr('data-group'));
+                $tr.css('cursor', 'pointer').attr('title', 'Click to collapse / expand');
+              } else if (!$tr.hasClass('dtrg-group')) {
+                $tr.toggle(!hide);
+              }
+            });
+          };
+
+          // Click a heading to toggle its group
+          $('#data-table').on('click', 'tbody tr.dtrg-group', function () {
+            var $label = $(this).find('[data-group]');
+            if (!$label.length) { return; }
+            var key = $label.attr('data-group');
+            collapsedState[key] = !isCollapsed(key);
+            $('#data-table').DataTable().draw(false);   // false = stay on the same page
+          });
+        }
+
+        if (GROUPED_TABLES.hideGroupedColumns) {
+          groupCols.forEach(function (i) { options.columns[i].visible = false; });
+        }
+      } else {
+        // Normal table: use the default sort when it has at least one of the
+        // sort columns; otherwise leave DataTables' own default in place.
+        var order = buildOrder(payload.columns, DEFAULT_SORT);
+        if (order.length) { options.order = order; }
+      }
+
+      var table = $('#data-table').DataTable(options);
+      if (afterDraw) {
+        table.on('draw', afterDraw);
+        afterDraw();
+      }
     })
     .fail(function () {
       showMessage('Table "' + name + '" could not be loaded.');
