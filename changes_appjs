@@ -1,22 +1,100 @@
+// One page serves all tables:  table.html?t=<name>  loads  data/<name>.json
+//
+// Each JSON file is written by tools/export_tables.py and looks like:
+//   { "title": "Table title", "columns": ["A", "B"], "data": [[1, "x"], [2, "y"]] }
+// Columns come from the file, so adding or changing a table needs no code edits.
+
+
+/* ==========================================================================
+   SETTINGS  (the only part you normally need to edit)
+   ========================================================================== */
+
+// --- Default sort (applies to every table) ---------------------------------
+// Listed in priority order, using the column HEADER names from the data files.
+// Matching ignores upper/lower case. A table that doesn't have one of these
+// columns simply skips it, so tables with different columns all still work.
+var DEFAULT_SORT = [
+  { column: 'ID',   direction: 'asc'  },   // alphabetical, A -> Z
+  { column: 'Size', direction: 'desc' }    // largest first
+];
+
+// --- Row shading (striping and hover highlight) ----------------------------
+// rgb: the shade colour as red, green, blue (each 0-255), written exactly like
+//   this: '0, 68, 124'.  '0, 0, 0' = the original gray look.
+// The three strengths control how strong the tint is, from 0 (none) to 1
+// (solid colour). Small numbers = subtle. If the colour looks too faint or too
+// strong, adjust these; the rgb value itself does not need to change.
+var SHADE = {
+  rgb:      '0, 68, 124',
+  stripe:   0.07,    // every other row
+  hover:    0.14,    // row under the mouse
+  ordering: 0.05     // the column the table is currently sorted by
+};
+
+/* ======================== end of settings =============================== */
+
+
+// Apply the shade settings by setting the CSS variables DataTables reads.
 (function applyShade() {
-  var color = SHADE.color;
-
-  var style = document.createElement('style');
-
-  style.textContent = `
-    table.dataTable tbody tr:nth-child(even) > * {
-      background-color: rgba(${color}, ${SHADE.stripe}) !important;
-    }
-
-    table.dataTable tbody tr:hover > * {
-      background-color: rgba(${color}, ${SHADE.hover}) !important;
-    }
-
-    table.dataTable tbody td.dt-ordering-asc,
-    table.dataTable tbody td.dt-ordering-desc {
-      background-color: rgba(${color}, ${SHADE.ordering}) !important;
-    }
-  `;
-
-  document.head.appendChild(style);
+  var root = document.documentElement.style;
+  root.setProperty('--dt-row_background-stripe', SHADE.rgb);
+  root.setProperty('--dt-row_background-hover', SHADE.rgb);
+  root.setProperty('--dt-column-ordering_background', SHADE.rgb);
+  root.setProperty('--dt-row_alpha-stripe', SHADE.stripe);
+  root.setProperty('--dt-row_alpha-hover', SHADE.hover);
+  root.setProperty('--dt-column-ordering_alpha', SHADE.ordering);
 })();
+
+
+// Turn DEFAULT_SORT into DataTables' [[columnIndex, direction], ...] for one table.
+function buildOrder(columnNames) {
+  var lower = columnNames.map(function (c) { return String(c).trim().toLowerCase(); });
+  var order = [];
+  DEFAULT_SORT.forEach(function (rule) {
+    var idx = lower.indexOf(rule.column.toLowerCase());
+    if (idx !== -1) { order.push([idx, rule.direction]); }
+  });
+  return order;
+}
+
+
+$(function () {
+  var name = new URLSearchParams(window.location.search).get('t');
+
+  function showMessage(text) {
+    $('#data-table').hide();
+    $('#message').text(text).prop('hidden', false);
+  }
+
+  // Only allow simple file names (blocks paths like ../../x)
+  if (!name || !/^[A-Za-z0-9_-]+$/.test(name)) {
+    showMessage('No table specified.');
+    return;
+  }
+
+  $.getJSON('data/' + name + '.json')
+    .done(function (payload) {
+      if (payload.title) { document.title = payload.title; }
+
+      var options = {
+        columns: payload.columns.map(function (c) {
+          return { title: c, defaultContent: '' };   // defaultContent: show blanks for nulls
+        }),
+        data: payload.data,
+        pageLength: 25,
+        lengthMenu: [10, 25, 50, 100],
+        deferRender: true,
+        autoWidth: false
+      };
+
+      // Use the default sort when the table has at least one of the sort columns;
+      // otherwise leave DataTables' own default in place.
+      var order = buildOrder(payload.columns);
+      if (order.length) { options.order = order; }
+
+      $('#data-table').DataTable(options);
+    })
+    .fail(function () {
+      showMessage('Table "' + name + '" could not be loaded.');
+    });
+});
